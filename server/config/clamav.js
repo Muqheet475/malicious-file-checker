@@ -1,7 +1,11 @@
 const net = require('net');
 const NodeClam = require('clamscan');
 
+const RECONNECT_COOLDOWN_MS = 10000;
+
 let clamInstance = null;
+let initPromise = null;
+let lastInitAttemptAt = 0;
 let lastCheckedAt = null;
 let lastError = null;
 let lastSuccessfulScanAt = null;
@@ -13,7 +17,6 @@ function getClamConfig() {
   };
 }
 
-// Active TCP zPING check against clamd (avoids stale startup state)
 function pingClamAV(timeoutMs = 2000) {
   const { host, port } = getClamConfig();
 
@@ -41,9 +44,15 @@ function pingClamAV(timeoutMs = 2000) {
   });
 }
 
-async function initClamAV() {
+function resetClamAV(reason = 'CONNECTION_LOST') {
+  clamInstance = null;
+  lastError = reason;
+  lastCheckedAt = new Date().toISOString();
+}
+
+async function initClamAV({ throwOnFailure = process.env.REQUIRE_CLAMAV === 'true' } = {}) {
   const { host, port } = getClamConfig();
-  const requireClamAV = process.env.REQUIRE_CLAMAV === 'true';
+  lastInitAttemptAt = Date.now();
 
   try {
     clamInstance = await new NodeClam().init({
@@ -58,42 +67,77 @@ async function initClamAV() {
     lastError = null;
     lastCheckedAt = new Date().toISOString();
     console.log(`ClamAV daemon connected (${host}:${port})`);
-    return { state: 'connected' };
+    return { state: 'connected', client: clamInstance };
   } catch (err) {
     clamInstance = null;
     lastError = err.code || 'INIT_FAILED';
     lastCheckedAt = new Date().toISOString();
 
-    if (requireClamAV) {
+    if (throwOnFailure) {
       throw new Error(`ClamAV required but unavailable (${lastError}): ${err.message}`);
     }
 
     console.warn(`ClamAV unavailable (${lastError}) — running in explicit degraded heuristics-only mode.`);
-    return { state: 'unavailable', reason: lastError };
+    return { state: 'unavailable', reason: lastError, client: null };
   }
+}
+
+// Lazy, mutex-guarded reconnect for runtime requests and health checks
+async function ensureClamAV({ force = false } = {}) {
+  if (clamInstance && !force) return clamInstance;
+  if (initPromise) {
+    const result = await initPromise;
+    return result.client;
+  }
+  if (!force && Date.now() - lastInitAttemptAt < RECONNECT_COOLDOWN_MS) {
+    return null;
+  }
+
+  initPromise = initClamAV({ throwOnFailure: false }).finally(() => {
+    initPromise = null;
+  });
+
+  const result = await initPromise;
+  return result.client;
 }
 
 async function getClamAVHealth() {
   const ping = await pingClamAV();
   lastCheckedAt = new Date().toISOString();
 
-  if (ping.ok) {
-    lastError = null;
+  if (!ping.ok) {
+    resetClamAV(ping.errCode || 'UNAVAILABLE');
     return {
-      state: 'connected',
-      healthy: true,
-      clientInitialized: Boolean(clamInstance),
+      state: 'unavailable',
+      healthy: false,
+      clientInitialized: false,
+      reason: lastError,
       lastCheckedAt,
       lastSuccessfulScanAt,
     };
   }
 
-  lastError = ping.errCode || 'UNAVAILABLE';
+  // Ping succeeded; make sure the NodeClam client is initialized before claiming healthy
+  if (!clamInstance) {
+    await ensureClamAV({ force: true });
+  }
+
+  if (!clamInstance) {
+    return {
+      state: 'unavailable',
+      healthy: false,
+      clientInitialized: false,
+      reason: lastError || 'INIT_FAILED',
+      lastCheckedAt,
+      lastSuccessfulScanAt,
+    };
+  }
+
+  lastError = null;
   return {
-    state: 'unavailable',
-    healthy: false,
-    clientInitialized: Boolean(clamInstance),
-    reason: lastError,
+    state: 'connected',
+    healthy: true,
+    clientInitialized: true,
     lastCheckedAt,
     lastSuccessfulScanAt,
   };
@@ -106,6 +150,8 @@ const markClamAVScanSuccess = () => {
 
 module.exports = {
   initClamAV,
+  ensureClamAV,
+  resetClamAV,
   getClamAV,
   getClamAVHealth,
   pingClamAV,

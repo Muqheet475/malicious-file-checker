@@ -4,6 +4,9 @@ const cors = require('cors');
 const { version } = require('./package.json');
 const { connectDB, disconnectDB, getDBStatus } = require('./config/db');
 const { initClamAV, getClamAVHealth } = require('./config/clamav');
+const scanRoutes = require('./routes/scanRoutes');
+const errorHandler = require('./middleware/errorHandler');
+
 
 const app = express();
 app.use(cors());
@@ -67,6 +70,15 @@ app.get('/api/health', async (req, res) => {
     },
   });
 });
+app.use('/api', scanRoutes);
+
+// 404 handler for unknown routes
+app.use((req, res) => {
+  res.status(404).json({ error: 'Route not found.' });
+});
+
+// Centralized error handler (must be registered last)
+app.use(errorHandler);
 
 let httpServer = null;
 let isShuttingDown = false;
