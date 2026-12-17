@@ -192,11 +192,6 @@ Open **`http://localhost:5173`** in your browser. Confirm the top-right status b
 | :---: | :---: |
 | ![Suspicious File Verdict](docs/screenshots/suspicious_file.png) | ![Unit Tests Passing](docs/screenshots/tests.png) |
 
-
-### Offline Unit Tests (`npm test`)
-
-![Unit Tests Passing](docs/screenshots/unit-tests.png)
-
 ## Known Limitations
 
 - **Static analysis only:** No dynamic sandboxing or runtime behavioral monitoring (unlike full cloud VirusTotal).
